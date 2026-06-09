@@ -43,7 +43,7 @@ try {
     if ($exception->getCode() === '23000') {
         json_response([
             'ok' => false,
-            'message' => 'Uno de los datos unicos ya fue registrado. Revisá el formulario.',
+            'message' => 'Uno de los datos unicos ya fue registrado. Revisa el formulario.',
         ], 409);
     }
 

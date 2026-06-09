@@ -1,5 +1,5 @@
 -- Esquema inicial del sistema de registro civico.
--- Crea las tablas necesarias para usuarios, emails incompletos y bases futuras de API.
+-- Crea las tablas necesarias para usuarios, alias publicos, emails incompletos y bases futuras de API.
 
 CREATE DATABASE IF NOT EXISTS proyecto_civico
   CHARACTER SET utf8mb4
@@ -14,8 +14,8 @@ CREATE TABLE civic_users (
   dni VARCHAR(20) NOT NULL,
   email VARCHAR(190) NOT NULL,
   celular_whatsapp VARCHAR(30) NOT NULL,
-  seudonimo_publico VARCHAR(60) NOT NULL,
   seudonimo_secreto VARCHAR(60) NOT NULL,
+  clave_hash VARCHAR(255) NOT NULL,
   fecha_registro DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   dispositivo VARCHAR(40) NOT NULL,
   navegador_nombre VARCHAR(80) NOT NULL,
@@ -34,9 +34,23 @@ CREATE TABLE civic_users (
   UNIQUE KEY uq_civic_users_dni (dni),
   UNIQUE KEY uq_civic_users_email (email),
   UNIQUE KEY uq_civic_users_celular (celular_whatsapp),
-  UNIQUE KEY uq_civic_users_seudonimo_publico (seudonimo_publico),
   UNIQUE KEY uq_civic_users_seudonimo_secreto (seudonimo_secreto),
   UNIQUE KEY uq_civic_users_api_subject (api_subject)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE civic_user_public_aliases (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  user_id BIGINT UNSIGNED NOT NULL,
+  seudonimo_publico VARCHAR(60) NOT NULL,
+  es_principal TINYINT(1) NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_civic_user_public_aliases_alias (seudonimo_publico),
+  KEY idx_civic_user_public_aliases_user_id (user_id),
+  CONSTRAINT fk_civic_user_public_aliases_user
+    FOREIGN KEY (user_id) REFERENCES civic_users (id)
+    ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE civic_incomplete_emails (

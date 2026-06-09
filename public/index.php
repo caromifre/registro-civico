@@ -17,7 +17,7 @@ declare(strict_types=1);
             <div class="panel_header">
                 <p class="eyebrow">Identidad civica digital</p>
                 <h1 id="registration_title">Crear registro</h1>
-                <p class="header_copy">Completá tus datos para habilitar tu identidad de acceso en futuras aplicaciones vinculadas.</p>
+                <p class="header_copy">Completa tus datos para habilitar tu identidad de acceso en futuras aplicaciones vinculadas.</p>
             </div>
 
             <div id="form_status" class="form_status" role="status" aria-live="polite" hidden></div>
@@ -55,20 +55,29 @@ declare(strict_types=1);
                     </label>
 
                     <label class="field_group">
-                        <span>Seudónimo público</span>
+                        <span>Seudonimo publico inicial</span>
                         <input type="text" name="seudonimo_publico" autocomplete="off" required maxlength="60">
+                        <small class="field_hint">Este sera el primer alias publico. La base ya soporta agregar mas a futuro.</small>
                         <small data-error-for="seudonimo_publico"></small>
                     </label>
 
                     <label class="field_group field_full">
-                        <span>Seudónimo secreto</span>
-                        <input type="password" name="seudonimo_secreto" autocomplete="new-password" required maxlength="60">
+                        <span>Seudonimo secreto</span>
+                        <input type="text" name="seudonimo_secreto" autocomplete="off" required maxlength="60">
+                        <small class="field_hint">Es visible para quien lo escribe, pero no se compartira de forma publica.</small>
                         <small data-error-for="seudonimo_secreto"></small>
+                    </label>
+
+                    <label class="field_group field_full">
+                        <span>Clave de acceso</span>
+                        <input type="password" name="clave_acceso" autocomplete="new-password" required maxlength="255">
+                        <small class="field_hint">Minimo 8 caracteres, al menos 1 mayuscula, 1 numero y 1 simbolo.</small>
+                        <small data-error-for="clave_acceso"></small>
                     </label>
                 </div>
 
                 <div class="privacy_note">
-                    La fecha de registro y metadata técnica del acceso se guardan para seguridad, auditoría y soporte del futuro servicio de login.
+                    La fecha de registro y metadata tecnica del acceso se guardan para seguridad, auditoria y soporte del futuro servicio de login.
                 </div>
 
                 <button class="primary_button" type="submit">Crear registro</button>

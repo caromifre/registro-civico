@@ -143,6 +143,11 @@ h1 {
     line-height: 1.35;
 }
 
+.field_group .field_hint {
+    min-height: auto;
+    color: var(--text_muted);
+}
+
 .privacy_note {
     padding: 12px 14px;
     border: 1px solid var(--border);

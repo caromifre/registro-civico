@@ -166,7 +166,7 @@ function detect_device_type(string $user_agent, int $screen_width): string
  * Recolecta metadata del cliente combinando datos del servidor y JavaScript.
  *
  * @param array<string, mixed> $payload Datos enviados por JavaScript.
- * @return array<string, string> Metadata lista para guardar.
+ * @return array<string, string|null> Metadata lista para guardar.
  */
 function collect_client_metadata(array $payload): array
 {
@@ -192,6 +192,33 @@ function collect_client_metadata(array $payload): array
 }
 
 /**
+ * Valida la clave de acceso del usuario.
+ *
+ * @param string $plain_password Clave sin hash recibida desde el formulario.
+ * @return string|null Mensaje de error o null si cumple con las reglas.
+ */
+function validate_plain_password(string $plain_password): ?string
+{
+    if (strlen($plain_password) < 8) {
+        return 'La clave debe tener al menos 8 caracteres.';
+    }
+
+    if (preg_match('/[A-Z]/', $plain_password) !== 1) {
+        return 'La clave debe incluir al menos una mayuscula.';
+    }
+
+    if (preg_match('/[0-9]/', $plain_password) !== 1) {
+        return 'La clave debe incluir al menos un numero.';
+    }
+
+    if (preg_match('/[^a-zA-Z0-9]/', $plain_password) !== 1) {
+        return 'La clave debe incluir al menos un simbolo.';
+    }
+
+    return null;
+}
+
+/**
  * Valida los datos completos del formulario de registro.
  *
  * @param array<string, mixed> $payload Datos recibidos desde el frontend.
@@ -201,13 +228,14 @@ function validate_registration_payload(array $payload): array
 {
     $errors = [];
     $required_fields = [
-        'nombre' => 'Ingresá tu nombre.',
-        'apellido' => 'Ingresá tu apellido.',
-        'dni' => 'Ingresá tu DNI.',
-        'email' => 'Ingresá tu email.',
-        'celular_whatsapp' => 'Ingresá tu celular de WhatsApp.',
-        'seudonimo_publico' => 'Ingresá tu seudónimo público.',
-        'seudonimo_secreto' => 'Ingresá tu seudónimo secreto.',
+        'nombre' => 'Ingresa tu nombre.',
+        'apellido' => 'Ingresa tu apellido.',
+        'dni' => 'Ingresa tu DNI.',
+        'email' => 'Ingresa tu email.',
+        'celular_whatsapp' => 'Ingresa tu celular de WhatsApp.',
+        'seudonimo_publico' => 'Ingresa tu seudonimo publico.',
+        'seudonimo_secreto' => 'Ingresa tu seudonimo secreto.',
+        'clave_acceso' => 'Ingresa una clave para tu cuenta.',
     ];
 
     foreach ($required_fields as $field_name => $message) {
@@ -217,20 +245,27 @@ function validate_registration_payload(array $payload): array
     }
 
     if (!isset($errors['email']) && filter_var(clean_unique_value($payload['email'] ?? ''), FILTER_VALIDATE_EMAIL) === false) {
-        $errors['email'] = 'Ingresá un email válido.';
+        $errors['email'] = 'Ingresa un email valido.';
     }
 
     if (!isset($errors['dni']) && preg_match('/^[0-9]{7,12}$/', clean_text($payload['dni'] ?? '')) !== 1) {
-        $errors['dni'] = 'El DNI debe tener entre 7 y 12 números.';
+        $errors['dni'] = 'El DNI debe tener entre 7 y 12 numeros.';
     }
 
     if (!isset($errors['celular_whatsapp']) && preg_match('/^[0-9+()\-\s]{8,30}$/', clean_text($payload['celular_whatsapp'] ?? '')) !== 1) {
-        $errors['celular_whatsapp'] = 'Ingresá un celular válido.';
+        $errors['celular_whatsapp'] = 'Ingresa un celular valido.';
     }
 
     foreach (['seudonimo_publico', 'seudonimo_secreto'] as $nickname_field) {
         if (!isset($errors[$nickname_field]) && preg_match('/^[a-zA-Z0-9_.-]{3,60}$/', clean_text($payload[$nickname_field] ?? '')) !== 1) {
-            $errors[$nickname_field] = 'Usá entre 3 y 60 caracteres: letras, números, punto, guion o guion bajo.';
+            $errors[$nickname_field] = 'Usa entre 3 y 60 caracteres: letras, numeros, punto, guion o guion bajo.';
+        }
+    }
+
+    if (!isset($errors['clave_acceso'])) {
+        $password_error = validate_plain_password((string) ($payload['clave_acceso'] ?? ''));
+        if ($password_error !== null) {
+            $errors['clave_acceso'] = $password_error;
         }
     }
 
@@ -238,7 +273,41 @@ function validate_registration_payload(array $payload): array
 }
 
 /**
- * Busca si un valor unico ya existe en usuarios registrados.
+ * Devuelve la consulta SQL que corresponde a un campo unico.
+ *
+ * @param string $field_name Campo permitido a verificar.
+ * @return array{sql: string, uses_lowercase: bool}|null Configuracion de consulta o null si el campo no es valido.
+ */
+function get_unique_field_query_config(string $field_name): ?array
+{
+    $query_map = [
+        'email' => [
+            'sql' => 'SELECT 1 FROM civic_users WHERE email = :field_value LIMIT 1',
+            'uses_lowercase' => true,
+        ],
+        'dni' => [
+            'sql' => 'SELECT 1 FROM civic_users WHERE dni = :field_value LIMIT 1',
+            'uses_lowercase' => false,
+        ],
+        'celular_whatsapp' => [
+            'sql' => 'SELECT 1 FROM civic_users WHERE celular_whatsapp = :field_value LIMIT 1',
+            'uses_lowercase' => false,
+        ],
+        'seudonimo_secreto' => [
+            'sql' => 'SELECT 1 FROM civic_users WHERE seudonimo_secreto = :field_value LIMIT 1',
+            'uses_lowercase' => false,
+        ],
+        'seudonimo_publico' => [
+            'sql' => 'SELECT 1 FROM civic_user_public_aliases WHERE seudonimo_publico = :field_value LIMIT 1',
+            'uses_lowercase' => false,
+        ],
+    ];
+
+    return $query_map[$field_name] ?? null;
+}
+
+/**
+ * Busca si un valor unico ya existe en la base.
  *
  * @param PDO $pdo_connection Conexion PDO activa.
  * @param string $field_name Campo permitido a verificar.
@@ -247,12 +316,12 @@ function validate_registration_payload(array $payload): array
  */
 function unique_value_exists(PDO $pdo_connection, string $field_name, string $field_value): bool
 {
-    $allowed_fields = ['email', 'dni', 'celular_whatsapp', 'seudonimo_publico', 'seudonimo_secreto'];
-    if (!in_array($field_name, $allowed_fields, true)) {
+    $query_config = get_unique_field_query_config($field_name);
+    if ($query_config === null) {
         return false;
     }
 
-    $statement = $pdo_connection->prepare("SELECT 1 FROM civic_users WHERE {$field_name} = :field_value LIMIT 1");
+    $statement = $pdo_connection->prepare($query_config['sql']);
     $statement->execute(['field_value' => $field_value]);
 
     return $statement->fetchColumn() !== false;
@@ -269,15 +338,16 @@ function validate_unique_registration_fields(PDO $pdo_connection, array $payload
 {
     $errors = [];
     $unique_fields = [
-        'email' => 'Este email ya está registrado.',
-        'dni' => 'Este DNI ya está registrado.',
-        'celular_whatsapp' => 'Este celular ya está registrado.',
-        'seudonimo_publico' => 'Este seudónimo público ya está en uso.',
-        'seudonimo_secreto' => 'Este seudónimo secreto ya está en uso.',
+        'email' => 'Este email ya esta registrado.',
+        'dni' => 'Este DNI ya esta registrado.',
+        'celular_whatsapp' => 'Este celular ya esta registrado.',
+        'seudonimo_publico' => 'Este seudonimo publico ya esta en uso.',
+        'seudonimo_secreto' => 'Este seudonimo secreto ya esta en uso.',
     ];
 
     foreach ($unique_fields as $field_name => $message) {
-        $field_value = $field_name === 'email'
+        $query_config = get_unique_field_query_config($field_name);
+        $field_value = ($query_config !== null && $query_config['uses_lowercase'] === true)
             ? clean_unique_value($payload[$field_name] ?? '')
             : clean_text($payload[$field_name] ?? '');
 
@@ -290,22 +360,22 @@ function validate_unique_registration_fields(PDO $pdo_connection, array $payload
 }
 
 /**
- * Guarda un usuario completo en la base de datos.
+ * Guarda un usuario completo y su primer seudonimo publico en la base de datos.
  *
  * @param PDO $pdo_connection Conexion PDO activa.
  * @param array<string, mixed> $payload Datos del formulario.
- * @param array<string, string> $metadata Metadata recolectada del cliente.
+ * @param array<string, string|null> $metadata Metadata recolectada del cliente.
  * @return int ID autoincremental del usuario creado.
  */
 function insert_registered_user(PDO $pdo_connection, array $payload, array $metadata): int
 {
     $statement = $pdo_connection->prepare(
         'INSERT INTO civic_users (
-            nombre, apellido, dni, email, celular_whatsapp, seudonimo_publico, seudonimo_secreto,
+            nombre, apellido, dni, email, celular_whatsapp, seudonimo_secreto, clave_hash,
             dispositivo, navegador_nombre, navegador_version, sistema_operativo, resolucion_pantalla,
             user_agent, idioma, zona_horaria, ip_hash, api_subject
         ) VALUES (
-            :nombre, :apellido, :dni, :email, :celular_whatsapp, :seudonimo_publico, :seudonimo_secreto,
+            :nombre, :apellido, :dni, :email, :celular_whatsapp, :seudonimo_secreto, :clave_hash,
             :dispositivo, :navegador_nombre, :navegador_version, :sistema_operativo, :resolucion_pantalla,
             :user_agent, :idioma, :zona_horaria, :ip_hash, :api_subject
         )'
@@ -317,8 +387,8 @@ function insert_registered_user(PDO $pdo_connection, array $payload, array $meta
         'dni' => clean_text($payload['dni'] ?? ''),
         'email' => clean_unique_value($payload['email'] ?? ''),
         'celular_whatsapp' => clean_text($payload['celular_whatsapp'] ?? ''),
-        'seudonimo_publico' => clean_text($payload['seudonimo_publico'] ?? ''),
         'seudonimo_secreto' => clean_text($payload['seudonimo_secreto'] ?? ''),
+        'clave_hash' => password_hash((string) ($payload['clave_acceso'] ?? ''), PASSWORD_DEFAULT),
         'dispositivo' => $metadata['dispositivo'],
         'navegador_nombre' => $metadata['navegador_nombre'],
         'navegador_version' => $metadata['navegador_version'],
@@ -331,7 +401,23 @@ function insert_registered_user(PDO $pdo_connection, array $payload, array $meta
         'api_subject' => create_uuid_v4(),
     ]);
 
-    return (int) $pdo_connection->lastInsertId();
+    $user_id = (int) $pdo_connection->lastInsertId();
+
+    $alias_statement = $pdo_connection->prepare(
+        'INSERT INTO civic_user_public_aliases (
+            user_id, seudonimo_publico, es_principal
+        ) VALUES (
+            :user_id, :seudonimo_publico, :es_principal
+        )'
+    );
+
+    $alias_statement->execute([
+        'user_id' => $user_id,
+        'seudonimo_publico' => clean_text($payload['seudonimo_publico'] ?? ''),
+        'es_principal' => 1,
+    ]);
+
+    return $user_id;
 }
 
 /**
@@ -339,7 +425,7 @@ function insert_registered_user(PDO $pdo_connection, array $payload, array $meta
  *
  * @param PDO $pdo_connection Conexion PDO activa.
  * @param string $email Email validado y normalizado.
- * @param array<string, string> $metadata Metadata recolectada del cliente.
+ * @param array<string, string|null> $metadata Metadata recolectada del cliente.
  * @return void
  */
 function upsert_incomplete_email(PDO $pdo_connection, string $email, array $metadata): void
