@@ -75,11 +75,6 @@ declare(strict_types=1);
                         <small data-error-for="clave_acceso"></small>
                     </label>
                 </div>
-
-                <div class="privacy_note">
-                    La fecha de registro y metadata tecnica del acceso se guardan para seguridad, auditoria y soporte del futuro servicio de login.
-                </div>
-
                 <button class="primary_button" type="submit">Crear registro</button>
             </form>
         </section>
