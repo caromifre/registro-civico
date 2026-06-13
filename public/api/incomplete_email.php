@@ -16,7 +16,7 @@ if ($email === '' || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
     json_response(['ok' => false, 'message' => 'Email invalido.'], 422);
 }
 
-if (unique_value_exists($pdo_connection, 'email', $email)) {
+if (unique_value_exists_in_any_system($pdo_connection, $civico_pdo_connection, $application_config['civico'], 'email', $email)) {
     json_response(['ok' => true, 'message' => 'Email ya registrado.']);
 }
 

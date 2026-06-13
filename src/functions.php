@@ -6,7 +6,7 @@ declare(strict_types=1);
 /**
  * Crea una conexion PDO a MySQL.
  *
- * @param array<string, string> $database_config Configuracion con host, database, username, password y charset.
+ * @param array<string, mixed> $database_config Configuracion con host, database, username, password y charset.
  * @return PDO Conexion PDO lista para consultas preparadas.
  */
 function create_pdo_connection(array $database_config): PDO
@@ -23,6 +23,98 @@ function create_pdo_connection(array $database_config): PDO
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         PDO::ATTR_EMULATE_PREPARES => false,
     ]);
+}
+
+/**
+ * Indica si la sincronizacion con Civico esta habilitada y configurada.
+ *
+ * @param array<string, mixed> $civico_database_config Configuracion de la base WordPress/BuddyBoss.
+ * @return bool Verdadero si se debe intentar sincronizar el alta.
+ */
+function is_civico_sync_enabled(array $civico_database_config): bool
+{
+    return ($civico_database_config['enabled'] ?? false) === true;
+}
+
+/**
+ * Devuelve el nombre completo de una tabla de Civico usando el prefijo configurado.
+ *
+ * @param array<string, mixed> $civico_database_config Configuracion de la base WordPress/BuddyBoss.
+ * @param string $table_suffix Nombre base de la tabla sin prefijo.
+ * @return string Nombre completo de la tabla.
+ */
+function get_civico_table_name(array $civico_database_config, string $table_suffix): string
+{
+    $table_prefix = (string) ($civico_database_config['table_prefix'] ?? '');
+    return $table_prefix . $table_suffix;
+}
+
+/**
+ * Devuelve el alias publico inicial usado como identidad minima en Civico.
+ *
+ * @param array<string, mixed> $payload Datos recibidos desde el frontend.
+ * @return string Alias publico inicial normalizado.
+ */
+function get_primary_public_alias(array $payload): string
+{
+    return clean_text($payload['seudonimo_publico'] ?? '');
+}
+
+/**
+ * Genera el valor para user_nicename en WordPress a partir del alias publico.
+ *
+ * @param string $public_alias Alias publico inicial del usuario.
+ * @return string Nicename con formato slug y longitud compatible con WordPress.
+ */
+function create_wordpress_user_nicename(string $public_alias): string
+{
+    $lowercase_alias = mb_strtolower($public_alias, 'UTF-8');
+    $slug = preg_replace('/[^a-z0-9_.-]+/i', '-', $lowercase_alias);
+    $slug = trim((string) $slug, '-');
+
+    if ($slug === '') {
+        $slug = 'usuario';
+    }
+
+    return substr($slug, 0, 50);
+}
+
+/**
+ * Devuelve el estado de activacion local segun el modo de alta configurado.
+ *
+ * @param string $activation_mode Modo de activacion configurado.
+ * @return string Estado de activacion para civic_users.
+ */
+function get_local_activation_status(string $activation_mode): string
+{
+    return $activation_mode === 'direct' ? 'activa' : 'pendiente';
+}
+
+/**
+ * Verifica que la sincronizacion con Civico tenga los datos minimos necesarios.
+ *
+ * @param array<string, mixed> $civico_database_config Configuracion de la base WordPress/BuddyBoss.
+ * @return string|null Mensaje de error o null si la configuracion esta lista.
+ */
+function validate_civico_sync_configuration(array $civico_database_config): ?string
+{
+    if (!is_civico_sync_enabled($civico_database_config)) {
+        return 'La sincronizacion con Civico esta deshabilitada en config/database.php.';
+    }
+
+    if (clean_text($civico_database_config['table_prefix'] ?? '') === '') {
+        return 'Falta definir el prefijo de tablas de Civico.';
+    }
+
+    if ((int) ($civico_database_config['xprofile_public_alias_field_id'] ?? 0) <= 0) {
+        return 'Falta definir civico.xprofile_public_alias_field_id en config/database.php.';
+    }
+
+    if (($civico_database_config['activation_mode'] ?? 'direct') !== 'direct') {
+        return 'Por ahora solo esta implementada la activacion directa en Civico.';
+    }
+
+    return null;
 }
 
 /**
@@ -307,6 +399,57 @@ function get_unique_field_query_config(string $field_name): ?array
 }
 
 /**
+ * Devuelve la consulta SQL que corresponde a un campo unico en la base de Civico.
+ *
+ * @param array<string, mixed> $civico_database_config Configuracion de la base WordPress/BuddyBoss.
+ * @param string $field_name Campo permitido a verificar.
+ * @return array{sql: string, uses_lowercase: bool}|null Configuracion de consulta o null si el campo no participa de Civico.
+ */
+function get_civico_unique_field_query_config(array $civico_database_config, string $field_name): ?array
+{
+    $users_table = get_civico_table_name($civico_database_config, 'users');
+    $xprofile_data_table = get_civico_table_name($civico_database_config, 'bp_xprofile_data');
+    $alias_field_id = (int) ($civico_database_config['xprofile_public_alias_field_id'] ?? 0);
+
+    // En Civico el field_id se repite entre usuarios porque identifica el tipo de
+    // campo de perfil, pero el alias publico guardado en value no debe colisionar
+    // con user_login, user_nicename ni con otros values del mismo campo xprofile.
+    $public_alias_sql = "SELECT 1 FROM {$users_table} civic_users";
+
+    if ($alias_field_id > 0) {
+        $public_alias_sql .= "
+                LEFT JOIN {$xprofile_data_table} civic_xprofile
+                    ON civic_xprofile.user_id = civic_users.ID
+                    AND civic_xprofile.field_id = :alias_field_id";
+    }
+
+    $public_alias_sql .= "
+                WHERE civic_users.user_login = :user_login_value
+                    OR civic_users.user_nicename = :user_nicename_value";
+
+    if ($alias_field_id > 0) {
+        $public_alias_sql .= "
+                    OR civic_xprofile.value = :xprofile_value";
+    }
+
+    $public_alias_sql .= "
+                LIMIT 1";
+
+    $query_map = [
+        'email' => [
+            'sql' => "SELECT 1 FROM {$users_table} WHERE user_email = :field_value LIMIT 1",
+            'uses_lowercase' => true,
+        ],
+        'seudonimo_publico' => [
+            'sql' => $public_alias_sql,
+            'uses_lowercase' => false,
+        ],
+    ];
+
+    return $query_map[$field_name] ?? null;
+}
+
+/**
  * Busca si un valor unico ya existe en la base.
  *
  * @param PDO $pdo_connection Conexion PDO activa.
@@ -328,13 +471,86 @@ function unique_value_exists(PDO $pdo_connection, string $field_name, string $fi
 }
 
 /**
+ * Busca si un valor unico ya existe en la base WordPress/BuddyBoss de Civico.
+ *
+ * @param PDO $civico_pdo_connection Conexion PDO activa de Civico.
+ * @param array<string, mixed> $civico_database_config Configuracion de la base WordPress/BuddyBoss.
+ * @param string $field_name Campo permitido a verificar.
+ * @param string $field_value Valor normalizado que se desea consultar.
+ * @return bool Verdadero si el valor ya existe.
+ */
+function civico_unique_value_exists(PDO $civico_pdo_connection, array $civico_database_config, string $field_name, string $field_value): bool
+{
+    $query_config = get_civico_unique_field_query_config($civico_database_config, $field_name);
+    if ($query_config === null) {
+        return false;
+    }
+
+    $statement = $civico_pdo_connection->prepare($query_config['sql']);
+    $parameters = [];
+
+    if ($field_name === 'email') {
+        $parameters['field_value'] = $field_value;
+    }
+
+    if ($field_name === 'seudonimo_publico') {
+        $parameters['user_login_value'] = $field_value;
+        $parameters['user_nicename_value'] = create_wordpress_user_nicename($field_value);
+    }
+
+    if ($field_name === 'seudonimo_publico'
+        && (int) ($civico_database_config['xprofile_public_alias_field_id'] ?? 0) > 0
+    ) {
+        $parameters['alias_field_id'] = (int) ($civico_database_config['xprofile_public_alias_field_id'] ?? 0);
+        $parameters['xprofile_value'] = $field_value;
+    }
+
+    $statement->execute($parameters);
+
+    return $statement->fetchColumn() !== false;
+}
+
+/**
+ * Busca si un valor unico ya existe en cualquiera de las bases involucradas en el registro.
+ *
+ * @param PDO $pdo_connection Conexion PDO activa del sistema de registro.
+ * @param PDO|null $civico_pdo_connection Conexion PDO de Civico o null si no corresponde.
+ * @param array<string, mixed> $civico_database_config Configuracion de la base WordPress/BuddyBoss.
+ * @param string $field_name Campo permitido a verificar.
+ * @param string $field_value Valor normalizado que se desea consultar.
+ * @return bool Verdadero si el valor ya existe.
+ */
+function unique_value_exists_in_any_system(
+    PDO $pdo_connection,
+    ?PDO $civico_pdo_connection,
+    array $civico_database_config,
+    string $field_name,
+    string $field_value
+): bool {
+    if (unique_value_exists($pdo_connection, $field_name, $field_value)) {
+        return true;
+    }
+
+    if ($civico_pdo_connection === null || !is_civico_sync_enabled($civico_database_config)) {
+        return false;
+    }
+
+    return civico_unique_value_exists($civico_pdo_connection, $civico_database_config, $field_name, $field_value);
+}
+
+/**
  * Devuelve errores de duplicado para todos los campos unicos del registro.
  *
  * @param PDO $pdo_connection Conexion PDO activa.
  * @param array<string, mixed> $payload Datos recibidos desde el frontend.
  * @return array<string, string> Errores indexados por campo duplicado.
  */
-function validate_unique_registration_fields(PDO $pdo_connection, array $payload): array
+function validate_unique_registration_fields(
+    PDO $pdo_connection,
+    array $payload,
+    ?PDO $civico_pdo_connection = null,
+    array $civico_database_config = []
+): array
 {
     $errors = [];
     $unique_fields = [
@@ -351,7 +567,13 @@ function validate_unique_registration_fields(PDO $pdo_connection, array $payload
             ? clean_unique_value($payload[$field_name] ?? '')
             : clean_text($payload[$field_name] ?? '');
 
-        if ($field_value !== '' && unique_value_exists($pdo_connection, $field_name, $field_value)) {
+        if ($field_value !== '' && unique_value_exists_in_any_system(
+            $pdo_connection,
+            $civico_pdo_connection,
+            $civico_database_config,
+            $field_name,
+            $field_value
+        )) {
             $errors[$field_name] = $message;
         }
     }
@@ -365,21 +587,31 @@ function validate_unique_registration_fields(PDO $pdo_connection, array $payload
  * @param PDO $pdo_connection Conexion PDO activa.
  * @param array<string, mixed> $payload Datos del formulario.
  * @param array<string, string|null> $metadata Metadata recolectada del cliente.
+ * @param string $password_hash Hash de clave ya generado para compartir entre ambas bases.
+ * @param string $activation_status Estado inicial de activacion local.
  * @return int ID autoincremental del usuario creado.
  */
-function insert_registered_user(PDO $pdo_connection, array $payload, array $metadata): int
+function insert_registered_user(
+    PDO $pdo_connection,
+    array $payload,
+    array $metadata,
+    string $password_hash,
+    string $activation_status
+): int
 {
     $statement = $pdo_connection->prepare(
         'INSERT INTO civic_users (
             nombre, apellido, dni, email, celular_whatsapp, seudonimo_secreto, clave_hash,
             dispositivo, navegador_nombre, navegador_version, sistema_operativo, resolucion_pantalla,
-            user_agent, idioma, zona_horaria, ip_hash, api_subject
+            user_agent, idioma, zona_horaria, ip_hash, estado_activacion, fecha_activacion, api_subject
         ) VALUES (
             :nombre, :apellido, :dni, :email, :celular_whatsapp, :seudonimo_secreto, :clave_hash,
             :dispositivo, :navegador_nombre, :navegador_version, :sistema_operativo, :resolucion_pantalla,
-            :user_agent, :idioma, :zona_horaria, :ip_hash, :api_subject
+            :user_agent, :idioma, :zona_horaria, :ip_hash, :estado_activacion, :fecha_activacion, :api_subject
         )'
     );
+
+    $activation_timestamp = $activation_status === 'activa' ? date('Y-m-d H:i:s') : null;
 
     $statement->execute([
         'nombre' => clean_text($payload['nombre'] ?? ''),
@@ -388,7 +620,7 @@ function insert_registered_user(PDO $pdo_connection, array $payload, array $meta
         'email' => clean_unique_value($payload['email'] ?? ''),
         'celular_whatsapp' => clean_text($payload['celular_whatsapp'] ?? ''),
         'seudonimo_secreto' => clean_text($payload['seudonimo_secreto'] ?? ''),
-        'clave_hash' => password_hash((string) ($payload['clave_acceso'] ?? ''), PASSWORD_DEFAULT),
+        'clave_hash' => $password_hash,
         'dispositivo' => $metadata['dispositivo'],
         'navegador_nombre' => $metadata['navegador_nombre'],
         'navegador_version' => $metadata['navegador_version'],
@@ -398,6 +630,8 @@ function insert_registered_user(PDO $pdo_connection, array $payload, array $meta
         'idioma' => $metadata['idioma'],
         'zona_horaria' => $metadata['zona_horaria'],
         'ip_hash' => $metadata['ip_hash'],
+        'estado_activacion' => $activation_status,
+        'fecha_activacion' => $activation_timestamp,
         'api_subject' => create_uuid_v4(),
     ]);
 
@@ -418,6 +652,194 @@ function insert_registered_user(PDO $pdo_connection, array $payload, array $meta
     ]);
 
     return $user_id;
+}
+
+/**
+ * Guarda el vinculo entre el usuario local y el usuario provisionado en Civico.
+ *
+ * @param PDO $pdo_connection Conexion PDO activa del sistema de registro.
+ * @param int $registration_user_id ID del usuario en civic_users.
+ * @param int $civico_user_id ID del usuario creado en la tabla users de Civico.
+ * @return void
+ */
+function bind_civico_user_to_registration(PDO $pdo_connection, int $registration_user_id, int $civico_user_id): void
+{
+    $statement = $pdo_connection->prepare(
+        'UPDATE civic_users
+        SET civico_user_id = :civico_user_id,
+            estado_activacion = :estado_activacion,
+            fecha_activacion = COALESCE(fecha_activacion, CURRENT_TIMESTAMP)
+        WHERE id = :registration_user_id'
+    );
+
+    $statement->execute([
+        'civico_user_id' => $civico_user_id,
+        'estado_activacion' => 'activa',
+        'registration_user_id' => $registration_user_id,
+    ]);
+}
+
+/**
+ * Inserta o actualiza un metadato minimo de WordPress para el usuario provisionado.
+ *
+ * @param PDO $civico_pdo_connection Conexion PDO activa de Civico.
+ * @param string $usermeta_table Nombre completo de la tabla usermeta.
+ * @param int $civico_user_id ID del usuario en WordPress/BuddyBoss.
+ * @param string $meta_key Clave del metadato.
+ * @param string $meta_value Valor del metadato.
+ * @return void
+ */
+function upsert_civico_usermeta(
+    PDO $civico_pdo_connection,
+    string $usermeta_table,
+    int $civico_user_id,
+    string $meta_key,
+    string $meta_value
+): void {
+    $statement = $civico_pdo_connection->prepare(
+        "SELECT umeta_id FROM {$usermeta_table} WHERE user_id = :user_id AND meta_key = :meta_key LIMIT 1"
+    );
+    $statement->execute([
+        'user_id' => $civico_user_id,
+        'meta_key' => $meta_key,
+    ]);
+
+    $existing_usermeta_id = $statement->fetchColumn();
+
+    if ($existing_usermeta_id !== false) {
+        $update_statement = $civico_pdo_connection->prepare(
+            "UPDATE {$usermeta_table} SET meta_value = :meta_value WHERE umeta_id = :umeta_id"
+        );
+        $update_statement->execute([
+            'meta_value' => $meta_value,
+            'umeta_id' => $existing_usermeta_id,
+        ]);
+
+        return;
+    }
+
+    $insert_statement = $civico_pdo_connection->prepare(
+        "INSERT INTO {$usermeta_table} (user_id, meta_key, meta_value) VALUES (:user_id, :meta_key, :meta_value)"
+    );
+    $insert_statement->execute([
+        'user_id' => $civico_user_id,
+        'meta_key' => $meta_key,
+        'meta_value' => $meta_value,
+    ]);
+}
+
+/**
+ * Inserta o actualiza el alias publico vigente en la tabla xprofile de Civico.
+ *
+ * @param PDO $civico_pdo_connection Conexion PDO activa de Civico.
+ * @param array<string, mixed> $civico_database_config Configuracion de la base WordPress/BuddyBoss.
+ * @param int $civico_user_id ID del usuario en WordPress/BuddyBoss.
+ * @param string $public_alias Alias publico visible en Civico.
+ * @return void
+ */
+function upsert_civico_xprofile_public_alias(
+    PDO $civico_pdo_connection,
+    array $civico_database_config,
+    int $civico_user_id,
+    string $public_alias
+): void {
+    $xprofile_data_table = get_civico_table_name($civico_database_config, 'bp_xprofile_data');
+    $alias_field_id = (int) ($civico_database_config['xprofile_public_alias_field_id'] ?? 0);
+
+    $statement = $civico_pdo_connection->prepare(
+        "SELECT id FROM {$xprofile_data_table} WHERE user_id = :user_id AND field_id = :field_id LIMIT 1"
+    );
+    $statement->execute([
+        'user_id' => $civico_user_id,
+        'field_id' => $alias_field_id,
+    ]);
+
+    $existing_profile_row_id = $statement->fetchColumn();
+
+    if ($existing_profile_row_id !== false) {
+        $update_statement = $civico_pdo_connection->prepare(
+            "UPDATE {$xprofile_data_table}
+            SET value = :value, last_updated = :last_updated
+            WHERE id = :profile_row_id"
+        );
+        $update_statement->execute([
+            'value' => $public_alias,
+            'last_updated' => date('Y-m-d H:i:s'),
+            'profile_row_id' => $existing_profile_row_id,
+        ]);
+
+        return;
+    }
+
+    $insert_statement = $civico_pdo_connection->prepare(
+        "INSERT INTO {$xprofile_data_table} (field_id, user_id, value, last_updated)
+        VALUES (:field_id, :user_id, :value, :last_updated)"
+    );
+    $insert_statement->execute([
+        'field_id' => $alias_field_id,
+        'user_id' => $civico_user_id,
+        'value' => $public_alias,
+        'last_updated' => date('Y-m-d H:i:s'),
+    ]);
+}
+
+/**
+ * Provisiona en Civico el acceso minimo para que el usuario opere en WordPress/BuddyBoss.
+ *
+ * @param PDO $civico_pdo_connection Conexion PDO activa de Civico.
+ * @param array<string, mixed> $civico_database_config Configuracion de la base WordPress/BuddyBoss.
+ * @param array<string, mixed> $payload Datos del formulario.
+ * @param string $password_hash Hash ya almacenado en civic_users.
+ * @param string $registered_at Fecha de registro a replicar en Civico.
+ * @return int ID del usuario creado en la tabla users de Civico.
+ */
+function provision_civico_access_user(
+    PDO $civico_pdo_connection,
+    array $civico_database_config,
+    array $payload,
+    string $password_hash,
+    string $registered_at
+): int {
+    $users_table = get_civico_table_name($civico_database_config, 'users');
+    $usermeta_table = get_civico_table_name($civico_database_config, 'usermeta');
+    $public_alias = get_primary_public_alias($payload);
+    $user_nicename = create_wordpress_user_nicename($public_alias);
+    $email = clean_unique_value($payload['email'] ?? '');
+    $default_role = clean_text($civico_database_config['default_role'] ?? 'subscriber');
+    $capabilities_key = (string) ($civico_database_config['table_prefix'] ?? '') . 'capabilities';
+    $user_level_key = (string) ($civico_database_config['table_prefix'] ?? '') . 'user_level';
+    $serialized_capabilities = sprintf('a:1:{s:%d:"%s";b:1;}', strlen($default_role), $default_role);
+
+    $statement = $civico_pdo_connection->prepare(
+        "INSERT INTO {$users_table} (
+            user_login, user_pass, user_nicename, user_email, user_url,
+            user_registered, user_activation_key, user_status, display_name
+        ) VALUES (
+            :user_login, :user_pass, :user_nicename, :user_email, :user_url,
+            :user_registered, :user_activation_key, :user_status, :display_name
+        )"
+    );
+
+    $statement->execute([
+        'user_login' => $public_alias,
+        'user_pass' => $password_hash,
+        'user_nicename' => $user_nicename,
+        'user_email' => $email,
+        'user_url' => '',
+        'user_registered' => $registered_at,
+        'user_activation_key' => '',
+        'user_status' => 0,
+        'display_name' => $public_alias,
+    ]);
+
+    $civico_user_id = (int) $civico_pdo_connection->lastInsertId();
+
+    upsert_civico_usermeta($civico_pdo_connection, $usermeta_table, $civico_user_id, 'nickname', $public_alias);
+    upsert_civico_usermeta($civico_pdo_connection, $usermeta_table, $civico_user_id, $capabilities_key, $serialized_capabilities);
+    upsert_civico_usermeta($civico_pdo_connection, $usermeta_table, $civico_user_id, $user_level_key, '0');
+    upsert_civico_xprofile_public_alias($civico_pdo_connection, $civico_database_config, $civico_user_id, $public_alias);
+
+    return $civico_user_id;
 }
 
 /**

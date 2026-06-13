@@ -27,6 +27,11 @@ CREATE TABLE civic_users (
   zona_horaria VARCHAR(80) DEFAULT NULL,
   ip_hash CHAR(64) DEFAULT NULL,
   estado ENUM('activo', 'bloqueado') NOT NULL DEFAULT 'activo',
+  estado_activacion ENUM('pendiente', 'activa', 'bloqueada') NOT NULL DEFAULT 'activa',
+  token_activacion_hash VARCHAR(255) DEFAULT NULL,
+  token_activacion_expira_en DATETIME DEFAULT NULL,
+  fecha_activacion DATETIME DEFAULT NULL,
+  civico_user_id BIGINT UNSIGNED DEFAULT NULL,
   api_subject CHAR(36) NOT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -35,6 +40,7 @@ CREATE TABLE civic_users (
   UNIQUE KEY uq_civic_users_email (email),
   UNIQUE KEY uq_civic_users_celular (celular_whatsapp),
   UNIQUE KEY uq_civic_users_seudonimo_secreto (seudonimo_secreto),
+  UNIQUE KEY uq_civic_users_civico_user_id (civico_user_id),
   UNIQUE KEY uq_civic_users_api_subject (api_subject)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

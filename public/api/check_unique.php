@@ -19,7 +19,13 @@ if ($field_name === '' || $field_value === '') {
     json_response(['ok' => false, 'message' => 'Campo incompleto.'], 422);
 }
 
-$exists = unique_value_exists($pdo_connection, $field_name, $field_value);
+$exists = unique_value_exists_in_any_system(
+    $pdo_connection,
+    $civico_pdo_connection,
+    $application_config['civico'],
+    $field_name,
+    $field_value
+);
 
 json_response([
     'ok' => true,

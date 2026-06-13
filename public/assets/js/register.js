@@ -4,6 +4,7 @@ const registration_form = document.querySelector('#registration_form');
 const form_status = document.querySelector('#form_status');
 const unique_fields = ['email', 'dni', 'celular_whatsapp', 'seudonimo_publico', 'seudonimo_secreto'];
 let registration_completed = false;
+const unique_field_request_sequence = {};
 
 /**
  * Recolecta metadata disponible en el navegador.
@@ -71,6 +72,43 @@ function show_field_errors(errors) {
 }
 
 /**
+ * Limpia el error visible de un campo puntual.
+ *
+ * @param {HTMLInputElement} input_node Campo cuyo error se desea limpiar.
+ * @returns {void}
+ */
+function clear_field_error(input_node) {
+    if (!input_node) {
+        return;
+    }
+
+    const error_node = registration_form.querySelector(`[data-error-for="${input_node.name}"]`);
+    if (error_node) {
+        error_node.textContent = '';
+    }
+
+    input_node.classList.remove('has_error');
+}
+
+/**
+ * Normaliza el elemento de formulario que origina un evento.
+ *
+ * @param {EventTarget|null} event_target Elemento original del evento.
+ * @returns {HTMLInputElement|null} Campo de entrada o null si no aplica.
+ */
+function get_input_node_from_event_target(event_target) {
+    if (!(event_target instanceof HTMLInputElement)) {
+        return null;
+    }
+
+    if (!event_target.name) {
+        return null;
+    }
+
+    return event_target;
+}
+
+/**
  * Convierte los campos del formulario en un objeto JSON.
  *
  * @returns {Object} Payload del formulario con metadata.
@@ -92,11 +130,14 @@ function build_registration_payload() {
 async function check_unique_field(input_node) {
     const field_name = input_node.name;
     const field_value = input_node.value.trim();
-    const error_node = registration_form.querySelector(`[data-error-for="${field_name}"]`);
 
     if (!unique_fields.includes(field_name) || field_value === '') {
+        clear_field_error(input_node);
         return;
     }
+
+    unique_field_request_sequence[field_name] = (unique_field_request_sequence[field_name] || 0) + 1;
+    const current_request_sequence = unique_field_request_sequence[field_name];
 
     const response = await fetch('api/check_unique.php', {
         method: 'POST',
@@ -109,10 +150,24 @@ async function check_unique_field(input_node) {
     }
 
     const result = await response.json();
-    if (result.exists && error_node) {
-        input_node.classList.add('has_error');
-        error_node.textContent = 'Este dato ya esta registrado.';
+    if (unique_field_request_sequence[field_name] !== current_request_sequence) {
+        return;
     }
+
+    if (input_node.value.trim() !== field_value) {
+        return;
+    }
+
+    if (result.exists) {
+        const error_node = registration_form.querySelector(`[data-error-for="${field_name}"]`);
+        input_node.classList.add('has_error');
+        if (error_node) {
+            error_node.textContent = 'Este dato ya esta registrado.';
+        }
+        return;
+    }
+
+    clear_field_error(input_node);
 }
 
 /**
@@ -160,6 +215,26 @@ unique_fields.forEach((field_name) => {
         if (field_name === 'email') {
             save_incomplete_email();
         }
+    });
+
+    input_node.addEventListener('input', () => {
+        unique_field_request_sequence[field_name] = (unique_field_request_sequence[field_name] || 0) + 1;
+        clear_field_error(input_node);
+    });
+});
+
+['input', 'change', 'keyup', 'paste'].forEach((event_name) => {
+    registration_form.addEventListener(event_name, (event) => {
+        const input_node = get_input_node_from_event_target(event.target);
+        if (!input_node) {
+            return;
+        }
+
+        if (unique_fields.includes(input_node.name)) {
+            unique_field_request_sequence[input_node.name] = (unique_field_request_sequence[input_node.name] || 0) + 1;
+        }
+
+        clear_field_error(input_node);
     });
 });
 

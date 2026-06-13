@@ -12,21 +12,59 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 $payload = read_json_request();
 $metadata = collect_client_metadata($payload);
 $errors = validate_registration_payload($payload);
-$unique_errors = validate_unique_registration_fields($pdo_connection, $payload);
+$unique_errors = validate_unique_registration_fields(
+    $pdo_connection,
+    $payload,
+    $civico_pdo_connection,
+    $application_config['civico']
+);
 $errors = array_merge($errors, $unique_errors);
 
 if ($errors !== []) {
     $email = clean_unique_value($payload['email'] ?? '');
-    if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL) !== false && !unique_value_exists($pdo_connection, 'email', $email)) {
+    if ($email !== ''
+        && filter_var($email, FILTER_VALIDATE_EMAIL) !== false
+        && !unique_value_exists_in_any_system($pdo_connection, $civico_pdo_connection, $application_config['civico'], 'email', $email)
+    ) {
         upsert_incomplete_email($pdo_connection, $email, $metadata);
     }
 
     json_response(['ok' => false, 'errors' => $errors], 422);
 }
 
+$civico_configuration_error = validate_civico_sync_configuration($application_config['civico']);
+if ($civico_configuration_error !== null) {
+    json_response([
+        'ok' => false,
+        'message' => $civico_configuration_error,
+    ], 500);
+}
+
+$user_id = 0;
+$civico_user_id = 0;
+
 try {
+    $password_hash = password_hash((string) ($payload['clave_acceso'] ?? ''), PASSWORD_DEFAULT);
+    $activation_mode = (string) ($application_config['civico']['activation_mode'] ?? 'direct');
+    $activation_status = get_local_activation_status($activation_mode);
+
+    if (!$civico_pdo_connection instanceof PDO) {
+        throw new RuntimeException('La conexion con Civico no esta disponible.');
+    }
+
     $pdo_connection->beginTransaction();
-    $user_id = insert_registered_user($pdo_connection, $payload, $metadata);
+    $civico_pdo_connection->beginTransaction();
+
+    $user_id = insert_registered_user($pdo_connection, $payload, $metadata, $password_hash, $activation_status);
+    $registered_at = date('Y-m-d H:i:s');
+    $civico_user_id = provision_civico_access_user(
+        $civico_pdo_connection,
+        $application_config['civico'],
+        $payload,
+        $password_hash,
+        $registered_at
+    );
+    bind_civico_user_to_registration($pdo_connection, $user_id, $civico_user_id);
 
     $email = clean_unique_value($payload['email'] ?? '');
     $statement = $pdo_connection->prepare(
@@ -34,8 +72,13 @@ try {
     );
     $statement->execute(['email' => $email]);
 
+    $civico_pdo_connection->commit();
     $pdo_connection->commit();
-} catch (PDOException $exception) {
+} catch (Throwable $exception) {
+    if ($civico_pdo_connection instanceof PDO && $civico_pdo_connection->inTransaction()) {
+        $civico_pdo_connection->rollBack();
+    }
+
     if ($pdo_connection->inTransaction()) {
         $pdo_connection->rollBack();
     }
@@ -52,6 +95,7 @@ try {
 
 json_response([
     'ok' => true,
-    'message' => 'Registro creado correctamente.',
+    'message' => 'Registro creado y activado correctamente.',
     'user_id' => $user_id,
+    'civico_user_id' => $civico_user_id,
 ]);
