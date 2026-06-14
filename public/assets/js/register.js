@@ -29,6 +29,7 @@ function collect_browser_metadata() {
  * @returns {void}
  */
 function show_status(message, type = 'info') {
+    console.log('[registro] Estado de formulario:', {message, type});
     form_status.textContent = message;
     form_status.hidden = false;
     form_status.classList.toggle('is_error', type === 'error');
@@ -146,6 +147,7 @@ async function check_unique_field(input_node) {
     });
 
     if (!response.ok) {
+        console.log('[registro] No se pudo validar campo unico.', {field_name, status: response.status});
         return;
     }
 
@@ -159,6 +161,7 @@ async function check_unique_field(input_node) {
     }
 
     if (result.exists) {
+        console.log('[registro] Dato unico ya registrado.', {field_name, field_value});
         const error_node = registration_form.querySelector(`[data-error-for="${field_name}"]`);
         input_node.classList.add('has_error');
         if (error_node) {
@@ -242,6 +245,7 @@ registration_form.addEventListener('submit', async (event) => {
     event.preventDefault();
     clear_errors();
     show_status('Procesando registro...');
+    console.log('[registro] Inicio de envio del formulario.');
 
     const submit_button = registration_form.querySelector('button[type="submit"]');
     submit_button.disabled = true;
@@ -253,6 +257,7 @@ registration_form.addEventListener('submit', async (event) => {
             body: JSON.stringify(build_registration_payload())
         });
         const result = await response.json();
+        console.log('[registro] Respuesta del servidor recibida.', {ok: response.ok, status: response.status, result});
 
         if (!response.ok || !result.ok) {
             if (result.errors) {
@@ -265,7 +270,9 @@ registration_form.addEventListener('submit', async (event) => {
         registration_completed = true;
         registration_form.reset();
         show_status(result.message || 'Registro creado correctamente.', 'success');
+        console.log('[registro] Registro finalizado correctamente.', {mail_sent: result.mail_sent === true});
     } catch (error) {
+        console.log('[registro] Error inesperado al enviar el formulario.', error);
         show_status('No se pudo conectar con el servidor. Intenta nuevamente.', 'error');
     } finally {
         submit_button.disabled = false;

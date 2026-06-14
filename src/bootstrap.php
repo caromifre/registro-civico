@@ -8,6 +8,9 @@ require_once __DIR__ . '/functions.php';
 // $database_config guarda la configuracion externa de MySQL.
 $database_config = require __DIR__ . '/../config/database.php';
 
+// $base_application_config contiene urls publicas, activacion por email y logging.
+$base_application_config = require __DIR__ . '/../config/app.php';
+
 // $legacy_database_config conserva compatibilidad con la configuracion plana anterior.
 $legacy_database_config = isset($database_config['host']) ? $database_config : null;
 
@@ -21,6 +24,7 @@ $civico_database_config = is_array($database_config['civico'] ?? null) ? $databa
 $application_config = [
     'registro' => $registration_database_config,
     'civico' => $civico_database_config,
+    'app' => is_array($base_application_config) ? $base_application_config : [],
 ];
 
 // $pdo_connection mantiene la conexion principal del sistema de registro.

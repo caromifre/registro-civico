@@ -40,12 +40,21 @@ if ($civico_configuration_error !== null) {
     ], 500);
 }
 
+$activation_mode = (string) ($application_config['civico']['activation_mode'] ?? 'direct');
+$activation_configuration_error = validate_activation_mail_configuration($application_config['app'], $activation_mode);
+if ($activation_configuration_error !== null) {
+    json_response([
+        'ok' => false,
+        'message' => $activation_configuration_error,
+    ], 500);
+}
+
 $user_id = 0;
 $civico_user_id = 0;
+$mail_sent = false;
 
 try {
     $password_hash = password_hash((string) ($payload['clave_acceso'] ?? ''), PASSWORD_DEFAULT);
-    $activation_mode = (string) ($application_config['civico']['activation_mode'] ?? 'direct');
     $activation_status = get_local_activation_status($activation_mode);
 
     if (!$civico_pdo_connection instanceof PDO) {
@@ -62,9 +71,10 @@ try {
         $application_config['civico'],
         $payload,
         $password_hash,
-        $registered_at
+        $registered_at,
+        $activation_mode
     );
-    bind_civico_user_to_registration($pdo_connection, $user_id, $civico_user_id);
+    bind_civico_user_to_registration($pdo_connection, $user_id, $civico_user_id, $activation_status);
 
     $email = clean_unique_value($payload['email'] ?? '');
     $statement = $pdo_connection->prepare(
@@ -72,8 +82,45 @@ try {
     );
     $statement->execute(['email' => $email]);
 
+    register_user_audit_event(
+        $pdo_connection,
+        $user_id,
+        $email,
+        'user_registered',
+        'api.register',
+        [
+            'activation_mode' => $activation_mode,
+            'civico_user_id' => $civico_user_id,
+            'metadata' => $metadata,
+        ]
+    );
+
     $civico_pdo_connection->commit();
     $pdo_connection->commit();
+
+    if ($activation_mode === 'email') {
+        $mail_result = issue_and_send_activation_email(
+            $pdo_connection,
+            $application_config['app'],
+            [
+                'id' => $user_id,
+                'nombre' => clean_text($payload['nombre'] ?? ''),
+                'apellido' => clean_text($payload['apellido'] ?? ''),
+                'email' => $email,
+            ],
+            'registration'
+        );
+        $mail_sent = $mail_result['mail_sent'];
+
+        if ($mail_sent === false) {
+            log_backend_error(
+                $application_config['app'],
+                'api.register.mail',
+                new RuntimeException('php mail() devolvio false durante el envio del correo de activacion.'),
+                ['user_id' => $user_id, 'email' => $email]
+            );
+        }
+    }
 } catch (Throwable $exception) {
     if ($civico_pdo_connection instanceof PDO && $civico_pdo_connection->inTransaction()) {
         $civico_pdo_connection->rollBack();
@@ -90,12 +137,23 @@ try {
         ], 409);
     }
 
+    log_backend_error($application_config['app'], 'api.register', $exception, [
+        'email' => clean_unique_value($payload['email'] ?? ''),
+        'civico_user_id' => $civico_user_id,
+        'user_id' => $user_id,
+    ]);
+
     json_response(['ok' => false, 'message' => 'No se pudo completar el registro.'], 500);
 }
 
 json_response([
     'ok' => true,
-    'message' => 'Registro creado y activado correctamente.',
+    'message' => $activation_mode === 'email'
+        ? ($mail_sent
+            ? 'Registro creado. Te enviamos un correo con tu link de activacion, valido por ' . get_activation_token_lifetime_hours($application_config['app']) . ' horas.'
+            : 'Registro creado, pero no se pudo confirmar el envio del correo de activacion. Revisa la configuracion de mail().')
+        : 'Registro creado y activado correctamente.',
     'user_id' => $user_id,
     'civico_user_id' => $civico_user_id,
+    'mail_sent' => $mail_sent,
 ]);

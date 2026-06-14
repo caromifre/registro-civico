@@ -21,7 +21,7 @@ $database_config = [
         'charset' => 'utf8mb4',
         'table_prefix' => 'NTOyI6O0u_',
         'default_role' => 'subscriber',
-        'activation_mode' => 'direct',
+        'activation_mode' => 'email',
         'xprofile_public_alias_field_id' => 0,
     ],
 ];

@@ -17,7 +17,7 @@ declare(strict_types=1);
             <div class="panel_header">
                 <p class="eyebrow">Identidad civica digital</p>
                 <h1 id="registration_title">Crear registro</h1>
-                <p class="header_copy">Completa tus datos para habilitar tu identidad de acceso en futuras aplicaciones vinculadas.</p>
+                <p class="header_copy">Completa tus datos para crear tu cuenta. Luego recibiras un correo con el link de activacion para habilitar el acceso.</p>
             </div>
 
             <div id="form_status" class="form_status" role="status" aria-live="polite" hidden></div>

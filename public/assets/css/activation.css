@@ -1,0 +1,127 @@
+/* Estilos de las pantallas publicas de activacion de cuenta del sistema civico. */
+
+:root {
+    --page_bg: #edf3f8;
+    --card_bg: #ffffff;
+    --text_main: #1a2430;
+    --text_muted: #5c6b7c;
+    --border: #d6dee8;
+    --primary: #0f62d6;
+    --success: #0b7a57;
+    --warning: #b86800;
+    --danger: #b42318;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: Arial, Helvetica, sans-serif;
+    color: var(--text_main);
+    background:
+        radial-gradient(circle at top left, rgba(15, 98, 214, 0.12), transparent 34%),
+        linear-gradient(180deg, #f6f9fc 0%, var(--page_bg) 100%);
+}
+
+.activation_shell {
+    width: min(100% - 24px, 760px);
+    min-height: 100vh;
+    margin: 0 auto;
+    display: grid;
+    place-items: center;
+    padding: 32px 0;
+}
+
+.activation_card {
+    width: 100%;
+    padding: 36px 32px;
+    background: var(--card_bg);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    box-shadow: 0 18px 44px rgba(23, 35, 52, 0.1);
+}
+
+.activation_badge {
+    display: inline-flex;
+    margin-bottom: 14px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: #eaf2ff;
+    color: var(--primary);
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+}
+
+.activation_badge.is_success {
+    background: #eafaf4;
+    color: var(--success);
+}
+
+.activation_badge.is_warning {
+    background: #fff5e8;
+    color: var(--warning);
+}
+
+.activation_badge.is_error {
+    background: #fff1f2;
+    color: var(--danger);
+}
+
+h1 {
+    margin: 0 0 14px;
+    font-size: 34px;
+    line-height: 1.1;
+}
+
+p {
+    margin: 0 0 14px;
+    color: var(--text_muted);
+    line-height: 1.6;
+}
+
+.activation_actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 22px;
+}
+
+.activation_link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 0 18px;
+    border-radius: 999px;
+    color: #ffffff;
+    background: var(--primary);
+    font-weight: 700;
+    text-decoration: none;
+}
+
+.activation_link.is_secondary {
+    background: #e9f0f8;
+    color: var(--text_main);
+}
+
+@media (max-width: 640px) {
+    .activation_card {
+        padding: 28px 22px;
+    }
+
+    h1 {
+        font-size: 28px;
+    }
+
+    .activation_actions {
+        flex-direction: column;
+    }
+
+    .activation_link {
+        width: 100%;
+    }
+}

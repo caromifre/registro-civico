@@ -26,6 +26,145 @@ function create_pdo_connection(array $database_config): PDO
 }
 
 /**
+ * Crea una carpeta si no existe para poder persistir logs u otros archivos runtime.
+ *
+ * @param string $directory_path Ruta absoluta de la carpeta.
+ * @return void
+ */
+function ensure_runtime_directory_exists(string $directory_path): void
+{
+    if ($directory_path === '' || is_dir($directory_path)) {
+        return;
+    }
+
+    mkdir($directory_path, 0775, true);
+}
+
+/**
+ * Escribe una linea JSON en un archivo de log estructurado.
+ *
+ * @param string $log_file_path Ruta absoluta del archivo JSONL.
+ * @param array<string, mixed> $payload Datos serializables a JSON.
+ * @return void
+ */
+function append_json_log_line(string $log_file_path, array $payload): void
+{
+    $log_directory_path = dirname($log_file_path);
+    ensure_runtime_directory_exists($log_directory_path);
+
+    file_put_contents(
+        $log_file_path,
+        json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . PHP_EOL,
+        FILE_APPEND | LOCK_EX
+    );
+}
+
+/**
+ * Registra un error backend en formato JSON para facilitar auditoria y depuracion.
+ *
+ * @param array<string, mixed> $application_runtime_config Configuracion general del sistema.
+ * @param string $module_name Modulo u origen del error.
+ * @param Throwable $exception Excepcion capturada.
+ * @param array<string, mixed> $context_data Contexto extra util para diagnostico.
+ * @return void
+ */
+function log_backend_error(
+    array $application_runtime_config,
+    string $module_name,
+    Throwable $exception,
+    array $context_data = []
+): void {
+    $log_file_path = (string) ($application_runtime_config['logging']['backend_json_log_path'] ?? '');
+    if ($log_file_path === '') {
+        return;
+    }
+
+    append_json_log_line($log_file_path, [
+        'timestamp' => date('c'),
+        'module' => $module_name,
+        'message' => $exception->getMessage(),
+        'code' => $exception->getCode(),
+        'file' => $exception->getFile(),
+        'line' => $exception->getLine(),
+        'trace' => $exception->getTraceAsString(),
+        'context' => $context_data,
+    ]);
+}
+
+/**
+ * Construye una URL publica del modulo a partir de la base configurada.
+ *
+ * @param array<string, mixed> $application_runtime_config Configuracion general del sistema.
+ * @param string $relative_path Ruta relativa dentro de public.
+ * @param array<string, scalar|null> $query_parameters Parametros query opcionales.
+ * @return string URL absoluta lista para enviar al usuario.
+ */
+function build_public_url(array $application_runtime_config, string $relative_path, array $query_parameters = []): string
+{
+    $public_base_url = rtrim((string) ($application_runtime_config['public_base_url'] ?? ''), '/');
+    $normalized_relative_path = ltrim($relative_path, '/');
+    $base_url = $public_base_url . '/' . $normalized_relative_path;
+    $query_string = http_build_query(array_filter($query_parameters, static fn ($value): bool => $value !== null));
+
+    return $query_string === '' ? $base_url : $base_url . '?' . $query_string;
+}
+
+/**
+ * Devuelve la URL del login principal de Civico.
+ *
+ * @param array<string, mixed> $application_runtime_config Configuracion general del sistema.
+ * @return string URL absoluta del login de Civico o cadena vacia si no esta configurada.
+ */
+function get_civico_login_url(array $application_runtime_config): string
+{
+    return trim((string) ($application_runtime_config['civico_login_url'] ?? ''));
+}
+
+/**
+ * Devuelve la cantidad de horas de validez del enlace de activacion.
+ *
+ * @param array<string, mixed> $application_runtime_config Configuracion general del sistema.
+ * @return int Cantidad de horas, nunca menor a 1.
+ */
+function get_activation_token_lifetime_hours(array $application_runtime_config): int
+{
+    $configured_lifetime = (int) ($application_runtime_config['activation_token_lifetime_hours'] ?? 24);
+    return max(1, $configured_lifetime);
+}
+
+/**
+ * Genera un token aleatorio para links de activacion.
+ *
+ * @return string Token seguro codificado en hexadecimal.
+ */
+function create_activation_token(): string
+{
+    return bin2hex(random_bytes(32));
+}
+
+/**
+ * Genera el hash persistible de un token de activacion.
+ *
+ * @param string $activation_token Token en texto plano.
+ * @return string Hash SHA-256 del token.
+ */
+function create_activation_token_hash(string $activation_token): string
+{
+    return hash('sha256', $activation_token);
+}
+
+/**
+ * Calcula la fecha de expiracion del token de activacion.
+ *
+ * @param array<string, mixed> $application_runtime_config Configuracion general del sistema.
+ * @return string Fecha de expiracion en formato MySQL.
+ */
+function create_activation_expiration_timestamp(array $application_runtime_config): string
+{
+    return date('Y-m-d H:i:s', time() + (get_activation_token_lifetime_hours($application_runtime_config) * 3600));
+}
+
+/**
  * Indica si la sincronizacion con Civico esta habilitada y configurada.
  *
  * @param array<string, mixed> $civico_database_config Configuracion de la base WordPress/BuddyBoss.
@@ -110,8 +249,37 @@ function validate_civico_sync_configuration(array $civico_database_config): ?str
         return 'Falta definir civico.xprofile_public_alias_field_id en config/database.php.';
     }
 
-    if (($civico_database_config['activation_mode'] ?? 'direct') !== 'direct') {
-        return 'Por ahora solo esta implementada la activacion directa en Civico.';
+    $activation_mode = (string) ($civico_database_config['activation_mode'] ?? 'direct');
+    if (!in_array($activation_mode, ['direct', 'email'], true)) {
+        return 'El modo de activacion de Civico es invalido. Usa "direct" o "email".';
+    }
+
+    return null;
+}
+
+/**
+ * Verifica que la activacion por email tenga la configuracion publica y de correo necesaria.
+ *
+ * @param array<string, mixed> $application_runtime_config Configuracion general del sistema.
+ * @param string $activation_mode Modo de activacion configurado.
+ * @return string|null Mensaje de error o null si la configuracion esta lista.
+ */
+function validate_activation_mail_configuration(array $application_runtime_config, string $activation_mode): ?string
+{
+    if ($activation_mode !== 'email') {
+        return null;
+    }
+
+    if (filter_var((string) ($application_runtime_config['mail']['from_email'] ?? ''), FILTER_VALIDATE_EMAIL) === false) {
+        return 'Falta definir un mail emisor valido en config/app.php.';
+    }
+
+    if (trim((string) ($application_runtime_config['mail']['from_name'] ?? '')) === '') {
+        return 'Falta definir el nombre del remitente en config/app.php.';
+    }
+
+    if (trim((string) ($application_runtime_config['public_base_url'] ?? '')) === '') {
+        return 'Falta definir public_base_url en config/app.php.';
     }
 
     return null;
@@ -168,6 +336,17 @@ function clean_text(mixed $value): string
 function clean_unique_value(mixed $value): string
 {
     return mb_strtolower(clean_text($value), 'UTF-8');
+}
+
+/**
+ * Escapa texto para salida HTML segura.
+ *
+ * @param mixed $value Valor a imprimir en una vista HTML.
+ * @return string Texto escapado para HTML.
+ */
+function escape_html(mixed $value): string
+{
+    return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
 }
 
 /**
@@ -660,23 +839,75 @@ function insert_registered_user(
  * @param PDO $pdo_connection Conexion PDO activa del sistema de registro.
  * @param int $registration_user_id ID del usuario en civic_users.
  * @param int $civico_user_id ID del usuario creado en la tabla users de Civico.
+ * @param string $activation_status Estado local final o inicial a persistir.
  * @return void
  */
-function bind_civico_user_to_registration(PDO $pdo_connection, int $registration_user_id, int $civico_user_id): void
+function bind_civico_user_to_registration(
+    PDO $pdo_connection,
+    int $registration_user_id,
+    int $civico_user_id,
+    string $activation_status
+): void
 {
+    $activation_status_for_timestamp = $activation_status;
+
     $statement = $pdo_connection->prepare(
         'UPDATE civic_users
         SET civico_user_id = :civico_user_id,
             estado_activacion = :estado_activacion,
-            fecha_activacion = COALESCE(fecha_activacion, CURRENT_TIMESTAMP)
+            fecha_activacion = CASE
+                WHEN :activation_status_for_timestamp = "activa" THEN COALESCE(fecha_activacion, CURRENT_TIMESTAMP)
+                ELSE fecha_activacion
+            END
         WHERE id = :registration_user_id'
     );
 
     $statement->execute([
         'civico_user_id' => $civico_user_id,
-        'estado_activacion' => 'activa',
+        'estado_activacion' => $activation_status,
+        'activation_status_for_timestamp' => $activation_status_for_timestamp,
         'registration_user_id' => $registration_user_id,
     ]);
+}
+
+/**
+ * Guarda una accion relevante del usuario en la tabla de auditoria local.
+ *
+ * @param PDO $pdo_connection Conexion PDO activa del sistema de registro.
+ * @param int|null $user_id ID interno del usuario si ya existe.
+ * @param string $user_email Email asociado al evento.
+ * @param string $action_name Accion registrada.
+ * @param string $module_name Modulo donde ocurrio.
+ * @param array<string, mixed> $context_data Datos extra para reconstruir el evento.
+ * @return void
+ */
+function register_user_audit_event(
+    PDO $pdo_connection,
+    ?int $user_id,
+    string $user_email,
+    string $action_name,
+    string $module_name,
+    array $context_data = []
+): void {
+    try {
+        $statement = $pdo_connection->prepare(
+            'INSERT INTO civic_user_audit_logs (
+                user_id, user_email, accion, modulo, contexto_json
+            ) VALUES (
+                :user_id, :user_email, :accion, :modulo, :contexto_json
+            )'
+        );
+
+        $statement->execute([
+            'user_id' => $user_id,
+            'user_email' => $user_email,
+            'accion' => $action_name,
+            'modulo' => $module_name,
+            'contexto_json' => json_encode($context_data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        ]);
+    } catch (Throwable) {
+        // La auditoria no debe romper el flujo principal si la migracion aun no fue aplicada.
+    }
 }
 
 /**
@@ -791,6 +1022,7 @@ function upsert_civico_xprofile_public_alias(
  * @param array<string, mixed> $payload Datos del formulario.
  * @param string $password_hash Hash ya almacenado en civic_users.
  * @param string $registered_at Fecha de registro a replicar en Civico.
+ * @param string $activation_mode Modo de activacion configurado para el alta.
  * @return int ID del usuario creado en la tabla users de Civico.
  */
 function provision_civico_access_user(
@@ -798,7 +1030,8 @@ function provision_civico_access_user(
     array $civico_database_config,
     array $payload,
     string $password_hash,
-    string $registered_at
+    string $registered_at,
+    string $activation_mode
 ): int {
     $users_table = get_civico_table_name($civico_database_config, 'users');
     $usermeta_table = get_civico_table_name($civico_database_config, 'usermeta');
@@ -809,6 +1042,7 @@ function provision_civico_access_user(
     $capabilities_key = (string) ($civico_database_config['table_prefix'] ?? '') . 'capabilities';
     $user_level_key = (string) ($civico_database_config['table_prefix'] ?? '') . 'user_level';
     $serialized_capabilities = sprintf('a:1:{s:%d:"%s";b:1;}', strlen($default_role), $default_role);
+    $wordpress_user_status = $activation_mode === 'email' ? 2 : 0;
 
     $statement = $civico_pdo_connection->prepare(
         "INSERT INTO {$users_table} (
@@ -828,18 +1062,238 @@ function provision_civico_access_user(
         'user_url' => '',
         'user_registered' => $registered_at,
         'user_activation_key' => '',
-        'user_status' => 0,
+        'user_status' => $wordpress_user_status,
         'display_name' => $public_alias,
     ]);
 
     $civico_user_id = (int) $civico_pdo_connection->lastInsertId();
 
     upsert_civico_usermeta($civico_pdo_connection, $usermeta_table, $civico_user_id, 'nickname', $public_alias);
-    upsert_civico_usermeta($civico_pdo_connection, $usermeta_table, $civico_user_id, $capabilities_key, $serialized_capabilities);
-    upsert_civico_usermeta($civico_pdo_connection, $usermeta_table, $civico_user_id, $user_level_key, '0');
     upsert_civico_xprofile_public_alias($civico_pdo_connection, $civico_database_config, $civico_user_id, $public_alias);
 
+    if ($activation_mode === 'direct') {
+        upsert_civico_usermeta($civico_pdo_connection, $usermeta_table, $civico_user_id, $capabilities_key, $serialized_capabilities);
+        upsert_civico_usermeta($civico_pdo_connection, $usermeta_table, $civico_user_id, $user_level_key, '0');
+    }
+
     return $civico_user_id;
+}
+
+/**
+ * Activa el usuario ya provisionado en Civico y le asigna rol operativo.
+ *
+ * @param PDO $civico_pdo_connection Conexion PDO activa de Civico.
+ * @param array<string, mixed> $civico_database_config Configuracion de la base WordPress/BuddyBoss.
+ * @param int $civico_user_id ID del usuario en WordPress/BuddyBoss.
+ * @return void
+ */
+function activate_civico_access_user(PDO $civico_pdo_connection, array $civico_database_config, int $civico_user_id): void
+{
+    $users_table = get_civico_table_name($civico_database_config, 'users');
+    $usermeta_table = get_civico_table_name($civico_database_config, 'usermeta');
+    $default_role = clean_text($civico_database_config['default_role'] ?? 'subscriber');
+    $capabilities_key = (string) ($civico_database_config['table_prefix'] ?? '') . 'capabilities';
+    $user_level_key = (string) ($civico_database_config['table_prefix'] ?? '') . 'user_level';
+    $serialized_capabilities = sprintf('a:1:{s:%d:"%s";b:1;}', strlen($default_role), $default_role);
+
+    $statement = $civico_pdo_connection->prepare(
+        "UPDATE {$users_table}
+        SET user_status = 0,
+            user_activation_key = ''
+        WHERE ID = :civico_user_id"
+    );
+    $statement->execute(['civico_user_id' => $civico_user_id]);
+
+    upsert_civico_usermeta($civico_pdo_connection, $usermeta_table, $civico_user_id, $capabilities_key, $serialized_capabilities);
+    upsert_civico_usermeta($civico_pdo_connection, $usermeta_table, $civico_user_id, $user_level_key, '0');
+}
+
+/**
+ * Guarda un nuevo token de activacion para el usuario local.
+ *
+ * @param PDO $pdo_connection Conexion PDO activa del sistema de registro.
+ * @param int $user_id ID interno del usuario.
+ * @param string $activation_token_hash Hash del token generado.
+ * @param string $expiration_timestamp Fecha de expiracion en formato MySQL.
+ * @return void
+ */
+function update_local_activation_token(
+    PDO $pdo_connection,
+    int $user_id,
+    string $activation_token_hash,
+    string $expiration_timestamp
+): void {
+    $statement = $pdo_connection->prepare(
+        'UPDATE civic_users
+        SET token_activacion_hash = :token_activacion_hash,
+            token_activacion_expira_en = :token_activacion_expira_en,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = :user_id'
+    );
+
+    $statement->execute([
+        'token_activacion_hash' => $activation_token_hash,
+        'token_activacion_expira_en' => $expiration_timestamp,
+        'user_id' => $user_id,
+    ]);
+}
+
+/**
+ * Busca un usuario local usando el token de activacion recibido.
+ *
+ * @param PDO $pdo_connection Conexion PDO activa del sistema de registro.
+ * @param string $activation_token Token plano recibido desde el link.
+ * @return array<string, mixed>|null Fila del usuario o null si no existe.
+ */
+function find_user_by_activation_token(PDO $pdo_connection, string $activation_token): ?array
+{
+    $statement = $pdo_connection->prepare(
+        'SELECT *
+        FROM civic_users
+        WHERE token_activacion_hash = :token_activacion_hash
+        LIMIT 1'
+    );
+    $statement->execute([
+        'token_activacion_hash' => create_activation_token_hash($activation_token),
+    ]);
+
+    $user_row = $statement->fetch();
+    return is_array($user_row) ? $user_row : null;
+}
+
+/**
+ * Marca el usuario local como activado y limpia el token pendiente.
+ *
+ * @param PDO $pdo_connection Conexion PDO activa del sistema de registro.
+ * @param int $user_id ID interno del usuario.
+ * @return void
+ */
+function mark_local_user_as_activated(PDO $pdo_connection, int $user_id): void
+{
+    $statement = $pdo_connection->prepare(
+        'UPDATE civic_users
+        SET estado_activacion = :estado_activacion,
+            token_activacion_hash = NULL,
+            token_activacion_expira_en = NULL,
+            fecha_activacion = COALESCE(fecha_activacion, CURRENT_TIMESTAMP),
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = :user_id'
+    );
+
+    $statement->execute([
+        'estado_activacion' => 'activa',
+        'user_id' => $user_id,
+    ]);
+}
+
+/**
+ * Reutiliza el template HTML del correo de activacion con su CSS separado.
+ *
+ * @param array<string, mixed> $template_data Datos usados dentro del correo.
+ * @return string HTML final listo para enviar.
+ */
+function render_activation_email_html(array $template_data): string
+{
+    $email_css_path = __DIR__ . '/../public/assets/css/activation-email.css';
+    $template_file_path = __DIR__ . '/mail_templates/activation_email.php';
+    $template_data['email_css'] = is_file($email_css_path) ? (string) file_get_contents($email_css_path) : '';
+
+    extract($template_data, EXTR_SKIP);
+
+    ob_start();
+    require $template_file_path;
+    $email_html = ob_get_clean();
+
+    return is_string($email_html) ? $email_html : '';
+}
+
+/**
+ * Envia un correo HTML mediante la funcion nativa php mail().
+ *
+ * @param array<string, mixed> $application_runtime_config Configuracion general del sistema.
+ * @param string $recipient_email Email destino.
+ * @param string $subject_line Asunto del correo.
+ * @param string $html_body Cuerpo HTML del mensaje.
+ * @return bool Verdadero si mail() informo envio aceptado por el servidor.
+ */
+function send_html_mail(array $application_runtime_config, string $recipient_email, string $subject_line, string $html_body): bool
+{
+    $from_email = (string) ($application_runtime_config['mail']['from_email'] ?? '');
+    $from_name = (string) ($application_runtime_config['mail']['from_name'] ?? '');
+    $encoded_from_name = sprintf('=?UTF-8?B?%s?=', base64_encode($from_name));
+
+    $headers = [
+        'MIME-Version: 1.0',
+        'Content-type: text/html; charset=UTF-8',
+        'From: ' . $encoded_from_name . ' <' . $from_email . '>',
+        'Reply-To: ' . $from_email,
+        'X-Mailer: PHP/' . phpversion(),
+    ];
+
+    return mail($recipient_email, $subject_line, $html_body, implode("\r\n", $headers));
+}
+
+/**
+ * Genera un nuevo token, lo persiste y envia el mail de activacion al usuario.
+ *
+ * @param PDO $pdo_connection Conexion PDO activa del sistema de registro.
+ * @param array<string, mixed> $application_runtime_config Configuracion general del sistema.
+ * @param array<string, mixed> $user_row Datos del usuario destinatario.
+ * @param string $resend_reason Motivo funcional del envio o reenvio.
+ * @return array{mail_sent: bool, activation_token: string, expiration_timestamp: string} Resultado del proceso.
+ */
+function issue_and_send_activation_email(
+    PDO $pdo_connection,
+    array $application_runtime_config,
+    array $user_row,
+    string $resend_reason
+): array {
+    $activation_token = create_activation_token();
+    $expiration_timestamp = create_activation_expiration_timestamp($application_runtime_config);
+    update_local_activation_token(
+        $pdo_connection,
+        (int) $user_row['id'],
+        create_activation_token_hash($activation_token),
+        $expiration_timestamp
+    );
+
+    $activation_url = build_public_url($application_runtime_config, 'activate_account.php', [
+        'token' => $activation_token,
+    ]);
+
+    $email_html = render_activation_email_html([
+        'full_name' => trim((string) ($user_row['nombre'] ?? '') . ' ' . (string) ($user_row['apellido'] ?? '')),
+        'activation_url' => $activation_url,
+        'expiration_hours' => get_activation_token_lifetime_hours($application_runtime_config),
+        'support_url' => build_public_url($application_runtime_config, 'index.php'),
+    ]);
+
+    $subject_line = (string) ($application_runtime_config['mail']['activation_subject'] ?? 'Activa tu cuenta');
+    $mail_sent = send_html_mail(
+        $application_runtime_config,
+        (string) $user_row['email'],
+        $subject_line,
+        $email_html
+    );
+
+    register_user_audit_event(
+        $pdo_connection,
+        (int) $user_row['id'],
+        (string) $user_row['email'],
+        'activation_email_sent',
+        'mail.activation',
+        [
+            'reason' => $resend_reason,
+            'mail_sent' => $mail_sent,
+            'expires_at' => $expiration_timestamp,
+        ]
+    );
+
+    return [
+        'mail_sent' => $mail_sent,
+        'activation_token' => $activation_token,
+        'expiration_timestamp' => $expiration_timestamp,
+    ];
 }
 
 /**
