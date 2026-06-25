@@ -55,14 +55,14 @@ declare(strict_types=1);
                     </label>
 
                     <label class="field_group">
-                        <span>Seudonimo publico inicial</span>
+                        <span>Usuario publico</span>
                         <input type="text" name="seudonimo_publico" autocomplete="off" required maxlength="60">
                         <small class="field_hint">Este sera el primer alias publico. La base ya soporta agregar mas a futuro.</small>
                         <small data-error-for="seudonimo_publico"></small>
                     </label>
 
                     <label class="field_group field_full">
-                        <span>Seudonimo secreto</span>
+                        <span>Usuario secreto</span>
                         <input type="text" name="seudonimo_secreto" autocomplete="off" required maxlength="60">
                         <small class="field_hint">Es visible para quien lo escribe, pero no se compartira de forma publica.</small>
                         <small data-error-for="seudonimo_secreto"></small>
